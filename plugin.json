@@ -1,0 +1,46 @@
+{
+  "name": "Glaze",
+  "manufacturer": "ECHOSCAPE",
+  "version": "1.0.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "ErrE",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "shortName": "Glaze",
+  "knobs": [
+    {
+      "parameter": 3,
+      "label": "Effect"
+    },
+    {
+      "parameter": 4,
+      "label": "Macro 1"
+    },
+    {
+      "parameter": 5,
+      "label": "Macro 2"
+    }
+  ],
+  "shiftKnobs": [
+    {
+      "parameter": 2,
+      "label": "Mode"
+    },
+    {
+      "parameter": 1,
+      "label": "Engine"
+    },
+    {
+      "parameter": 6,
+      "label": "Macro 3"
+    }
+  ],
+  "file32": "VST/glaze-arm32.so",
+  "file64": "VST/glaze-arm64.so",
+  "description": "Glaze: one-knob finishing effects. 6 engines x 12 modes, one big Effect knob, 4 macros, loads UJAM Finisher .patch presets.",
+  "author": "ECHOSCAPE",
+  "url": "",
+  "license": "MIT"
+}
