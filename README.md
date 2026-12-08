@@ -6,7 +6,7 @@
 
 ## Download
 
-Get **`glaze-1.0.0-mpc.zip`** from the [Releases](../../releases) page. Unzip it and copy the
+Download **[`glaze-1.0.0-mpc.zip`](https://github.com/Echoscape/Glaze/raw/main/download/glaze-1.0.0-mpc.zip)** (also in the [`download`](download/) folder). Unzip it and copy the
 `ECHOSCAPE - VST - Glaze` folder into **VST2 Plugins** on your MPC drive.
 
 ## Screenshots
