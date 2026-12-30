@@ -1,7 +1,7 @@
 {
   "name": "Glaze",
   "manufacturer": "ECHOSCAPE",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "format": "vst2",
   "kind": "effect",
   "uid": "ErrE",
@@ -12,15 +12,15 @@
   "knobs": [
     {
       "parameter": 3,
-      "label": "Effect"
+      "label": "Amount"
     },
     {
       "parameter": 4,
-      "label": "Macro 1"
+      "label": "Ctrl 1"
     },
     {
       "parameter": 5,
-      "label": "Macro 2"
+      "label": "Ctrl 2"
     }
   ],
   "shiftKnobs": [
@@ -34,13 +34,13 @@
     },
     {
       "parameter": 6,
-      "label": "Macro 3"
+      "label": "Ctrl 3"
     }
   ],
   "file32": "VST/glaze-arm32.so",
   "file64": "VST/glaze-arm64.so",
-  "description": "Glaze: one-knob finishing effects. 6 engines x 12 modes, one big Effect knob, 4 macros, loads UJAM Finisher .patch presets.",
+  "description": "Glaze: six effect engines (NEO, RETRO, DYNAMO, FLUXX, BOOST, MICRO) that can run together. Each has its own page, 12 modes, 12 presets, one big Amount dial and four controls.",
   "author": "ECHOSCAPE",
-  "url": "",
+  "url": "https://www.thumpermusic.us",
   "license": "MIT"
 }

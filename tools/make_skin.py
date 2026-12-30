@@ -1,379 +1,346 @@
 #!/usr/bin/env python3
-"""make_skin.py - draws Glaze's artwork and writes its MPC skin (TUI.json + Q-Links.json).
+"""make_skin.py - draws Glaze's touch pages and writes them to ../skins/.
 
-Run:  python3 plugins/Glaze/tools/make_skin.py      (writes plugins/Glaze/skins/)
+    python3 tools/make_skin.py <params.json from the SDK's host_sim dump> <folder with TitanOne-Regular.ttf and TitilliumWeb-*.ttf>
 
-Layout: one big EFFECT knob, four macro knobs, a 12-mode grid and an engine selector. Each of the
-six engines has its own glow colour; the colour-coded parts switch with the Engine parameter.
-All artwork is original and generated here.
-Parameter indices MUST match src/Glaze.cpp.
+The idea: a sound gets a glaze, like a pot. Each engine is one glaze with its own page. The big dial is a plate seen from above
+that fills with glaze as you turn it up; modes and presets are a potter's test tiles, bare clay until you pick them.
+Mode, control and preset names are read from src/, so the pages always show what the code does.
 """
-import json, math, os, sys
+import json
+import math
+import os
+import re
+import shutil
+import sys
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+import skinkit as kit
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "skins"); os.makedirs(OUT, exist_ok=True)
-sys.path.insert(0, os.path.join(HERE, "..", "src"))
+ROOT = os.path.dirname(HERE)
+OUT = os.path.join(ROOT, "skins")
+FONTS = sys.argv[2] if len(sys.argv) > 2 else ""
 
-# ---- parameters (src/Glaze.cpp)
-OUTPUT, ENGINE, MODE, EFFECT, M1, M2, M3, M4, INPUT, MIX, FLIP, BANK, FOLDER, PRESET, LOADED, MODENAME, L1, L2, L3, L4 = range(20)
-ENGINES = ["NEO", "RETRO", "DYNAMO", "FLUXX", "BOOST", "MICRO"]
-TAGLINE = ["spread  crush  swirl  shape", "filter  drive  age  ambience", "chop  glitch  pump  repeat",
-           "sequenced modulation lab", "risers  impacts  transitions", "subtle finishing touches"]
-ACC = [(255, 70, 230), (255, 172, 60), (255, 226, 50), (60, 255, 160), (255, 84, 44), (130, 212, 255)]
-ACC2 = [(70, 230, 255), (255, 110, 70), (255, 140, 30), (40, 170, 255), (255, 200, 60), (210, 240, 255)]
+NAMES = ["NEO", "RETRO", "DYNAMO", "FLUXX", "BOOST", "MICRO"]
+TITLES = ["Neo", "Retro", "Dynamo", "Fluxx", "Boost", "Micro"]
+#         glaze            where it pools     the page           writing on the glaze
+GLAZES = [((196, 128, 255), (112, 44, 190), (44, 20, 74), (30, 12, 52)),
+          ((246, 170, 58), (176, 88, 14), (70, 34, 12), (48, 22, 6)),
+          ((58, 116, 255), (18, 48, 176), (12, 26, 82), (255, 255, 255)),
+          ((58, 206, 152), (8, 116, 92), (6, 54, 48), (2, 38, 32)),
+          ((236, 62, 48), (142, 14, 22), (72, 10, 18), (255, 255, 255)),
+          ((214, 234, 232), (138, 178, 182), (40, 62, 72), (22, 40, 48))]
+CLAY, CLAY_DEEP, INK, CREAM = (214, 192, 166), (170, 142, 114), (62, 42, 30), "#fff3e0"
+WHAT = [  # what each mode does, in a few words
+    ["Wide, detuned stereo", "Glittering reverb", "Digital crunch", "Hard distortion", "Rotating speaker", "Sweeping phaser", "Filter that moves", "Metallic resonance",
+     "Adds an octave", "Punch and air", "Wobbly warm tape", "Slow detuned drift"],
+    ["Small tube amp", "Old cassette", "Voice on a phone", "Fuzz pedal", "Plate reverb", "Tape echo", "Vibe and phaser", "Lush chorus", "Crackle and dust", "Game console echo",
+     "Pulsing amp", "Wah that sweeps"],
+    ["Cuts into 16ths", "Cuts in triplets", "Repeats slices", "Plays slices backwards", "Filter in steps", "Ducks on the beat", "Slows down each bar", "Jumps in octaves", "Bouncing echoes",
+     "Reverb in pulses", "Turntable moves", "Swings left and right"],
+    ["Filter sequence", "Notes in a pattern", "Ring modulator", "Chip-sound bleeps", "Growling filter", "Spinning in steps", "Echoes in a grid", "Vowel sounds", "Cuts and filter",
+     "Eerie vibrato", "Shimmering arpeggio", "Random changes"],
+    ["Reverb that swells", "Opens a filter", "Pitch climbs", "Noise climbs", "Echoes pile up", "Spins faster", "Sinks and closes", "Huge dark reverb", "Power goes down", "Drowns in reverb",
+     "Chops speed up", "Breaks into bits"],
+    ["More air on top", "Fuller lows", "Holds it together", "Wider stereo", "Soft saturation", "A small room", "One short echo", "Light chorus", "More punch", "Lows to the centre", "Darker or brighter",
+     "A little dirt"]]
 
-def read_modes():
-    """Pull the recipe names out of glaze_recipes.h so the grid labels always match the code."""
-    src = open(os.path.join(HERE, "..", "src", "glaze_recipes.h")).read()
-    import re
-    names = re.findall(r'^\s*\{ "([^"]+)", \{"', src, re.M)
-    assert len(names) == 72, len(names)
-    return [names[e * 12:(e + 1) * 12] for e in range(6)]
-MODES = read_modes()
+PLATE, PLATE_FRAMES, POT, POT_FRAMES = 280, 36, 116, 48
+TILE = (212, 94)
+SWEPT = ("T_CUT", "T_PITCH", "T_GRATE", "T_DTIME", "T_MRATE")       # what Flip turns around (evalRecipe in glaze_recipes.h)
 
-BG = (10, 10, 14); PANEL = (20, 20, 27); LINE = (48, 48, 60); TEXT = (236, 236, 244); DIM = (130, 130, 146)
-def hx(rgb, a=255): return "%02x%02x%02x%02x" % (a, rgb[0], rgb[1], rgb[2])
-def font(size, bold=True):
-    for f in (["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"] if bold else ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]):
-        try: return ImageFont.truetype(f, size)
-        except Exception: pass
-    return ImageFont.load_default()
-SS = 3
-def save(img, name): img.save(os.path.join(OUT, name), optimize=True); return name
 
-# ================================================================ artwork
-def background(kind):
+def read_source():
+    text = open(os.path.join(ROOT, "src", "glaze_recipes.h")).read()
+    modes = []
+    for m in re.finditer(r'^ \{ "([^"]+)", \{([^}]+)\}.*?END \} \}', text, re.M | re.S):
+        flips = any(t in SWEPT and float(e) != 0 for t, e in re.findall(r"AC?\((T_\w+),[^,]+,(-?[\d.]+)f?,", m[0]))
+        modes.append((m[1], re.findall(r'"([^"]+)"', m[2]), flips))
+    presets = [(m[1], int(m[2])) for m in re.finditer(r'^ \{ "([^"]+)",\s*(\d+),', open(os.path.join(ROOT, "src", "glaze_factory.h")).read(), re.M)]
+    assert len(modes) == 72 and len(presets) == 72, (len(modes), len(presets))
+    return [modes[e * 12:e * 12 + 12] for e in range(6)], [presets[e * 12:e * 12 + 12] for e in range(6)]
+
+
+# ---------------------------------------------------------------- clay and glaze
+
+def font(name, size):
+    return ImageFont.truetype(os.path.join(FONTS, name), size)
+
+
+TITAN, TEXT = "TitanOne-Regular.ttf", "TitilliumWeb-SemiBold.ttf"
+
+
+def noise(w, h, cell, seed):
+    """soft random blotches, -1..1"""
+    small = np.random.default_rng(seed).uniform(-1, 1, (max(2, int(h / cell) + 2), max(2, int(w / cell) + 2))).astype(np.float32)
+    return np.asarray(Image.fromarray(small).resize((w, h), Image.BICUBIC))
+
+
+def blur(a, r):
+    lo, hi = float(a.min()), float(a.max())
+    if hi - lo < 1e-9:
+        return a
+    im = Image.fromarray(((a - lo) / (hi - lo) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(r))
+    return np.asarray(im).astype(np.float32) / 255 * (hi - lo) + lo
+
+
+def ramp(x, lo, hi):
+    t = np.clip((x - lo) / (hi - lo), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def light(height, glazed, e, seed, thick=1.0):
+    """shades a height map (pixels) lit from the top left: matt speckled clay, or glossy glaze that is darker where it lies thick"""
+    h, w = height.shape
+    gy, gx = np.gradient(height)
+    n = 1 / np.sqrt(gx * gx + gy * gy + 1)
+    nx, ny = -gx * n, -gy * n
+    diffuse = np.clip(nx * -.48 + ny * -.62 + n * .62, 0, 1.3)
+    speck = noise(w, h, 1.6, seed) > .82
+    clay = np.array(CLAY, np.float32) * (1 + .05 * noise(w, h, 26, seed + 1)[..., None])
+    clay = np.where(speck[..., None], clay * .78, clay) * (.42 + .80 * diffuse[..., None])
+    bright, deep = (np.array(c, np.float32) for c in GLAZES[e][:2])
+    pool = np.clip(.5 + .28 * noise(w, h, 34, seed + 2) + .06 * noise(w, h, 9, seed + 3) + (thick - 1), 0, 1)[..., None]
+    glaze = (deep + (bright - deep) * pool) * (.50 + .72 * diffuse[..., None])
+    shine = np.clip(nx * -.40 + ny * -.55 + n * .73, 0, 1) ** 46
+    glaze = glaze + 235 * .75 * shine[..., None]
+    m = glazed[..., None]
+    return clay * (1 - m) + glaze * m
+
+
+def finish(rgb, alpha, size, shadow=0):
+    a = np.dstack([np.clip(rgb, 0, 255), np.clip(alpha, 0, 1) * 255]).astype(np.uint8)
+    im = Image.fromarray(a, "RGBA")
+    if shadow:
+        dark = Image.new("RGBA", im.size)
+        dark.putalpha(im.getchannel("A").filter(ImageFilter.GaussianBlur(shadow)).point(lambda v: int(v * .55)))
+        base = Image.new("RGBA", im.size)
+        base.alpha_composite(dark, (0, shadow))
+        base.alpha_composite(im)
+        im = base
+    return im.resize(size, Image.LANCZOS)
+
+
+def plate(e, v, size, well):
+    """a thrown plate, glazed clockwise from the lower left as far as v; the well in the middle holds the number"""
+    S = size * 2
+    y, x = np.mgrid[0:S, 0:S].astype(np.float32)
+    x, y = (x - S / 2 + .5) / (S / 2), (y - S / 2 + .5) / (S / 2)
+    r, k = np.hypot(x, y), S / 2
+    R = .90
+    turn = (np.degrees(np.arctan2(y, x)) - 135) % 360 / 270                      # 0..1 along the dial, more than 1 in the gap below
+    # the pot: a rounded rim, a sloping wall with throwing rings, a flat well
+    rim = np.exp(-((r - R * .90) / .085) ** 2) * .16
+    wall = ramp(r, well, R * .84) * .20
+    rings = .0045 * np.sin(r * 92 + .6 * np.sin(np.arctan2(y, x) * 2)) * ramp(r, well, well + .06)
+    shape = rim + wall + rings
+    shape = shape * ramp(-r, -R, -R + .05) - .0 * r
+    # the edge of the glaze runs unevenly, as if poured
+    edge = v + (.030 * np.sin(r * 17 + e) + .018 * np.sin(r * 41 + 2 * e)) * math.sin(math.pi * min(1, max(0, v))) ** .5
+    if v <= 0:
+        g = np.zeros_like(r)
+    else:
+        g = ramp(edge - turn, -.012, .012) * (turn < 1.06) * ramp(r, well + .015, well + .04) * ramp(turn, -.5, 0) * (1 if v < 1 else ramp(-turn, -1.02, -1.0))
+        g = g * ramp(-turn, -1.02, -1.0)
+    height = (shape + .022 * blur(g, S * .008)) * k * .55
+    rgb = light(height, g, e, 100 * e + 7)
+    # the well: calm, dark, so the number reads
+    inside = ramp(-r, -well - .012, -well + .012)
+    page = np.array(GLAZES[e][2], np.float32) * (.55 + .35 * ramp(y + 1, .4, 1.6))[..., None]
+    rgb = rgb * (1 - inside[..., None]) + page * inside[..., None]
+    # a mark at each end of the travel
+    for a in (0, 1):
+        t = math.radians(135 + 270 * a)
+        d = np.hypot(x - math.cos(t) * .965, y - math.sin(t) * .965)
+        dot = ramp(-d, -.022, -.012)
+        rgb = rgb * (1 - dot[..., None]) + np.array((255, 243, 224)) * dot[..., None]
+        r = np.where(d < .022, 0, r)
+    return finish(rgb, np.where(r < R, 1, ramp(-r, -R - .012, -R)), (size, size), 5 if size > 150 else 3)
+
+
+def strip(job):
+    e, size, frames, well, name = job
+    im = Image.new("RGBA", (size, size * frames))
+    for f in range(frames):
+        im.paste(plate(e, f / (frames - 1), size, well), (0, f * size))
+    im.save(os.path.join(OUT, name))
+
+
+def slab(w, h, e, glazed, seed, radius=20):
+    """a flat tile of clay; when glazed, a strip at the bottom stays bare, as on a potter's test tile"""
+    W, H = w * 2, h * 2
+    mask = Image.new("L", (W, H))
+    ImageDraw.Draw(mask).rounded_rectangle((8, 5, W - 9, H - 13), radius, fill=255)
+    a = np.asarray(mask).astype(np.float32) / 255
+    y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+    height = blur(a, 5) * 9 + .22 * noise(W, H, 14, seed)
+    if glazed:
+        line = H - 27 + 5 * np.sin(x / 31 + seed) + 3 * np.sin(x / 13 + 2 * seed)
+        g = ramp(line - y, -1.5, 1.5)
+        height = height + blur(g, 3) * 3
+    else:
+        g = np.zeros_like(a)
+    return finish(light(height, g, e, seed), a, (w, h), 4)
+
+
+def write(im, box, text, name, size, fill, anchor="mm"):
+    """text drawn at double size for clean edges, shrunk to fit its box"""
+    x, y, w = box
+    big = im.resize((im.width * 2, im.height * 2), Image.LANCZOS)
+    d = ImageDraw.Draw(big)
+    while font(name, size * 2).getlength(text) > w * 2:
+        size -= 1
+    d.text((x * 2, y * 2), text, font=font(name, size * 2), fill=fill, anchor=anchor)
+    return big.resize(im.size, Image.LANCZOS)
+
+
+def tile(job):
+    e, on, seed, title, sub, name = job
+    im = slab(*TILE, e, on, seed)
+    ink = GLAZES[e][3] if on else INK
+    im = write(im, (TILE[0] / 2, 31, TILE[0] - 26), title, TITAN, 25, ink)
+    im = write(im, (TILE[0] / 2, 60, TILE[0] - 22), sub, TEXT, 18, ink)
+    im.save(os.path.join(OUT, name))
+
+
+def plaque(job):
+    e, on, w, h, text, size, name = job[:7]
+    im, ink, y = slab(w, h, e, on, 5), GLAZES[e][3] if on else INK, h / 2 - (4 if on else 2)
+    if len(job) > 7:         # a power sign in front: this one switches something
+        big = im.resize((w * 4, h * 4), Image.LANCZOS)
+        d, cx, cy = ImageDraw.Draw(big), 22 * 4, y * 4
+        d.arc((cx - 28, cy - 26, cx + 28, cy + 30), -50, 230, fill=ink, width=9)
+        d.line((cx, cy - 34, cx, cy - 2), fill=ink, width=9)
+        im = write(big.resize((w, h), Image.LANCZOS), (w / 2 + 14, y, w - 48), text, TITAN, size, ink)
+    else:
+        im = write(im, (w / 2, y, w - 24), text, TITAN, size, ink)
+    im.save(os.path.join(OUT, name))
+
+
+def page(job):
+    """the page itself: a wall washed in the engine's glaze, darker towards the edges, with the engine's name"""
+    e, sub, name = job
     W, H = 1280, 628
-    img = Image.new("RGBA", (W, H), BG + (255,)); d = ImageDraw.Draw(img, "RGBA")
-    # soft vertical sheen + fine grid
-    for y in range(H):
-        t = y / H
-        d.line([(0, y), (W, y)], fill=(255, 255, 255, int(10 * (1 - t) ** 2)))
-    for x in range(0, W, 32): d.line([(x, 0), (x, H)], fill=(255, 255, 255, 6))
-    for y in range(0, H, 32): d.line([(0, y), (W, y)], fill=(255, 255, 255, 6))
-    def panel(box, r=18):
-        d.rounded_rectangle(box, radius=r, fill=PANEL + (235,), outline=LINE + (255,), width=2)
-        x0, y0, x1, y1 = box
-    if kind == "main":
-        panel((16, 86, 404, 444)); panel((414, 86, 972, 444)); panel((16, 456, 972, 620)); panel((984, 86, 1266, 620))
-        for y in (300,):
-            d.line([(996, y), (1254, y)], fill=LINE + (255,), width=2)
-    else:
-        panel((16, 86, 652, 444)); panel((664, 86, 1266, 444)); panel((16, 456, 972, 620)); panel((984, 456, 1266, 620))
-    d.text((24, 640 - 20), "", font=font(10))
-    return img
+    y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+    base = np.array(GLAZES[e][2], np.float32)
+    wash = 1 + .20 * noise(W, H, 210, e + 40) + .06 * noise(W, H, 40, e + 41)
+    glow = np.exp(-((x - 196) ** 2 + (y - 250) ** 2) / 330 ** 2)
+    rgb = base * wash[..., None] * (.95 - .30 * ramp(y, 300, 628))[..., None] + np.array(GLAZES[e][1], np.float32) * (.30 * glow)[..., None]
+    # fine cracks in the glaze: the borders between random cells
+    pts = np.random.default_rng(e + 9).uniform(0, 1, (90, 2)) * (W, H)
+    d = np.sort(np.stack([np.hypot(x + 9 * noise(W, H, 60, 3) - p[0], y + 9 * noise(W, H, 60, 4) - p[1]) for p in pts]), axis=0)[:2]
+    rgb = rgb * (1 - .16 * ramp(d[0] - d[1], -1.6, -.2))[..., None]
+    # the shelf the pots stand on
+    rgb = np.where((y > 378)[..., None] & (x > 388)[..., None], rgb * .74, rgb)
+    rgb = np.where((np.abs(y - 378) < 1.2)[..., None] & (x > 388)[..., None], rgb * 1.5 + 8, rgb)
+    im = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
+    im = write(im, (20, 36, 230), TITLES[e], TITAN, 50, (255, 243, 224), "lm")
+    im.save(os.path.join(OUT, name))
 
-def glow_panel(e, w=388, h=358):
-    """Engine-coloured radial glow behind the big knob (shown only for that engine)."""
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    cx, cy = w / 2, h / 2 + 10
-    for r in range(180, 0, -6):
-        a = int(70 * (1 - r / 180) ** 1.6)
-        d.ellipse([cx - r * 1.05, cy - r, cx + r * 1.05, cy + r], fill=ACC[e] + (a,))
-    img = img.filter(ImageFilter.GaussianBlur(14))
-    d = ImageDraw.Draw(img)
-    d.text((16, 10), ENGINES[e], font=font(20), fill=ACC[e] + (255,))
-    return img
 
-def knob_bg(size, e=None):
-    S = size * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    c = S / 2
-    # ticks around a 270 degree arc
-    for k in range(31):
-        a = math.radians(135 + 270 * k / 30)
-        r0, r1 = S * (0.455 if k % 5 else 0.43), S * 0.49
-        d.line([(c + math.cos(a) * r0, c + math.sin(a) * r0), (c + math.cos(a) * r1, c + math.sin(a) * r1)], fill=(150, 150, 168, 255), width=max(1, SS * (2 if k % 5 == 0 else 1)))
-    # body: dark disc with a soft top highlight
-    R = S * 0.36
-    body = Image.new("RGBA", (S, S), (0, 0, 0, 0)); bd = ImageDraw.Draw(body)
-    bd.ellipse([c - R - S * 0.02, c - R, c + R + S * 0.02, c + R + S * 0.05], fill=(0, 0, 0, 160))
-    body = body.filter(ImageFilter.GaussianBlur(S * 0.03)); img.alpha_composite(body)
-    for i in range(40):
-        t = i / 39
-        col = (int(58 - 30 * t), int(58 - 30 * t), int(70 - 34 * t), 255)
-        rr = R * (1 - 0.004 * i)
-        d.ellipse([c - rr, c - rr, c + rr, c + rr], fill=col)
-    d.ellipse([c - R, c - R, c + R, c + R], outline=(90, 90, 108, 255), width=SS * 2)
-    return img.resize((size, size), Image.LANCZOS)
+# ---------------------------------------------------------------- the pages
 
-def knob_fg(size):
-    """Pointer cap, drawn pointing straight up (the MPC rotates it with the value)."""
-    S = size * SS
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    c = S / 2; R = S * 0.30
-    for i in range(30):
-        t = i / 29
-        g = int(44 + 40 * (1 - t))
-        rr = R * (1 - 0.012 * i)
-        d.ellipse([c - rr, c - rr - S * 0.01 * t, c + rr, c + rr - S * 0.01 * t], fill=(g, g, g + 10, 255))
-    d.rounded_rectangle([c - S * 0.018, c - R * 0.95, c + S * 0.018, c - R * 0.35], radius=S * 0.018, fill=(245, 245, 255, 255))
-    return img.resize((size, size), Image.LANCZOS)
+def layout(modes, presets):
+    pages, pics = [], []
 
-def pill(e, on, w=150, h=52, label=None):
-    S = SS
-    img = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    box = (3 * S, 3 * S, (w - 3) * S, (h - 3) * S)
-    if on:
-        gl = Image.new("RGBA", img.size, (0, 0, 0, 0)); gd = ImageDraw.Draw(gl)
-        gd.rounded_rectangle(box, radius=h * S / 2, fill=ACC[e] + (200,))
-        img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(4 * S)))
-        d.rounded_rectangle(box, radius=h * S / 2, fill=ACC[e] + (255,))
-        d.rounded_rectangle((box[0] + 4 * S, box[1] + 3 * S, box[2] - 4 * S, box[1] + (h // 2) * S), radius=h * S / 3, fill=(255, 255, 255, 60))
-        col = (18, 14, 20, 255)
-    else:
-        d.rounded_rectangle(box, radius=h * S / 2, fill=(30, 30, 38, 255), outline=(60, 60, 74, 255), width=2 * S)
-        col = ACC[e] + (255,) if label else DIM + (255,)
-    if label:
-        d.text((w * S / 2, h * S / 2), label, font=font(17 * S), fill=col, anchor="mm")
-    return img.resize((w, h), Image.LANCZOS)
+    def text(x, y, w, h, s, z=20, just="centre", col=CREAM, **more):
+        return dict(t="text", x=x, y=y, w=w, h=h, str=s, z=z, just=just, col=col, **more)
 
-def mode_btn(e, on, w=176, h=76):
-    S = SS
-    img = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    box = (4 * S, 4 * S, (w - 4) * S, (h - 4) * S)
-    if on:
-        gl = Image.new("RGBA", img.size, (0, 0, 0, 0)); gd = ImageDraw.Draw(gl)
-        gd.rounded_rectangle(box, radius=14 * S, fill=ACC[e] + (170,))
-        img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(5 * S)))
-        d.rounded_rectangle(box, radius=14 * S, fill=(40, 34, 46, 255), outline=ACC[e] + (255,), width=3 * S)
-        d.rounded_rectangle((box[0] + 10 * S, box[3] - 9 * S, box[2] - 10 * S, box[3] - 5 * S), radius=2 * S, fill=ACC[e] + (255,))
-    else:
-        d.rounded_rectangle(box, radius=14 * S, fill=(26, 26, 33, 255), outline=(52, 52, 64, 255), width=2 * S)
-    return img.resize((w, h), Image.LANCZOS)
+    for e, eng in enumerate(NAMES):
+        P = lambda n: "%s %s" % (eng, n)
+        pics += [(page, (e, 0, "page%d.png" % e)), (strip, (e, PLATE, PLATE_FRAMES, .47, "plate%d.png" % e)), (strip, (e, POT, POT_FRAMES, .30, "pot%d.png" % e))]
+        for on in (0, 1):
+            pics += [(plaque, (e, on, 128, 56, "On" if on else "Off", 24, "power%d%d.png" % (e, on), True))]
+            pics += [(plaque, (e, on, 348, 60, "Flipped: goes the other way" if on else "Flip the direction", 21, "flip%d%d.png" % (e, on)))]
+            pics += [(plaque, (e, on, 140, 48, TITLES[c], 19, "chip%d%d%d.png" % (e, c, on), True)) for c in range(6)]
+            pics += [(tile, (e, on, 10 * k + e, modes[e][k][0], WHAT[e][k], "mode%d_%d_%d.png" % (e, k, on))) for k in range(12)]
+            pics += [(tile, (e, on, 10 * k + e + 5, presets[e][k][0], modes[e][presets[e][k][1]][0], "preset%d_%d_%d.png" % (e, k, on))) for k in range(12)]
+        pics += [(plaque, (e, 0, 348, 60, "", 20, "slab%d.png" % e))]
 
-def flip_btn(on, w=120, h=44):
-    S = SS
-    img = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    box = (2 * S, 2 * S, (w - 2) * S, (h - 2) * S)
-    d.rounded_rectangle(box, radius=h * S / 2, fill=(235, 235, 245, 255) if on else (30, 30, 38, 255), outline=(80, 80, 96, 255), width=2 * S)
-    d.text((w * S / 2, h * S / 2), "FLIP", font=font(16 * S), fill=(20, 20, 26, 255) if on else DIM + (255,), anchor="mm")
-    return img.resize((w, h), Image.LANCZOS)
+        common = [dict(t="pic", img="page%d" % e, x=0, y=0, w=1280, h=628),
+                  dict(t="button", img="power%d1" % e, off="power%d0" % e, step=1, count=1, param=P("On"), x=248, y=10, w=128, h=56),
+                  dict(t="knob", img="plate%d" % e, frames=PLATE_FRAMES, drag="Vertical", param=P("Amount"), x=56, y=78, w=PLATE, h=PLATE),
+                  text(136, 180, 120, 26, "Amount", 18),
+                  dict(t="value", param=P("Amount"), x=126, y=200, w=140, h=62, z=40, just="centre", col=CREAM)]
+        for c in range(6):
+            common.append(dict(t="button", img="chip%d%d1" % (e, c), off="chip%d%d0" % (e, c), step=1, count=1, param=NAMES[c] + " On", x=392 + c * 146, y=12, w=140, h=48))
+        grid = [(392 + (k % 4) * 220, 70 + (k // 4) * 101) for k in range(12)]
 
-def logo(w=300, h=60):
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
-    txt = Image.new("RGBA", (w, h), (0, 0, 0, 0)); td = ImageDraw.Draw(txt)
-    td.text((4, h // 2), "GLAZE", font=font(40), fill=(255, 255, 255, 255), anchor="lm")
-    # gradient fill through the text
-    grad = Image.new("RGBA", (w, h)); gd = ImageDraw.Draw(grad)
-    for x in range(w):
-        t = x / w
-        c = tuple(int(ACC[0][i] * (1 - t) + ACC2[0][i] * t) for i in range(3))
-        gd.line([(x, 0), (x, h)], fill=c + (255,))
-    img.paste(grad, (0, 0), txt)
-    img.alpha_composite(img.filter(ImageFilter.GaussianBlur(6)))
-    d = ImageDraw.Draw(img)
-    d.text((172, h // 2 + 8), "by ECHOSCAPE", font=font(12), fill=DIM + (255,), anchor="lm")
-    return img
+        def pots(names, params, x0, step):
+            out = []
+            for k, (n, p) in enumerate(zip(names, params)):
+                cx = x0 + step * k
+                if isinstance(n, str):
+                    out.append(text(cx - step // 2 + 4, 390, step - 8, 34, n, 22))
+                else:
+                    out += [text(cx - step // 2 + 4, 390, step - 8, 34, s, 22, when=[P("Mode"), m, 12]) for m, s in enumerate(n)]
+                out.append(dict(t="knob", img="pot%d" % e, frames=POT_FRAMES, drag="Vertical", param=p, x=cx - POT // 2, y=430, w=POT, h=POT))
+                out.append(dict(t="value", param=p, x=cx - 70, y=552, w=140, h=38, z=24, just="centre", col=CREAM))
+            return out
 
-# ================================================================ JSON helpers (ordered, duplicate keys allowed)
-class O:
-    def __init__(self, *pairs): self.pairs = list(pairs)
-def dumps(v, ind=0):
-    sp = "  " * ind
-    if isinstance(v, O):
-        if not v.pairs: return "{}"
-        return "{\n" + ",\n".join("%s  %s: %s" % (sp, json.dumps(k), dumps(x, ind + 1)) for k, x in v.pairs) + "\n" + sp + "}"
-    if isinstance(v, list):
-        if not v: return "[]"
-        if all(not isinstance(x, (O, list)) for x in v): return "[" + ", ".join(dumps(x) for x in v) + "]"
-        return "[\n" + ",\n".join(sp + "  " + dumps(x, ind + 1) for x in v) + "\n" + sp + "]"
-    if isinstance(v, float): return repr(v)
-    return json.dumps(v)
-def bgd(colour="0", image=""):
-    return O(("version", 1), ("focussed", O(("version", 1), ("colour", colour), ("image", image))), ("unfocussed", O(("version", 1), ("colour", colour), ("image", image))))
-def bounds(rect, focus="No", show="Show", when="Always", inval=None):
-    p = [("version", 2 if inval else 1), ("acceptsHWFocus", focus), ("showWhenDataModelInvalid", show), ("whenVisible", when), ("boundsType", "Absolute"), ("bounds", rect)]
-    if inval: p.append(("additionalInvalidatingHandles", inval))
-    return O(*p)
-def entry(name, typ, data, rect, remap=None, focus="No", show="Show", when="Always", inval=None):
-    return O(("version", 2), ("componentData", O(("version", 1), ("name", name), ("type", typ), ("data", data))),
-             ("handle remapping", O(("version", 1), ("map", [O(("key", k), ("value", v)) for k, v in (remap or [])]))),
-             ("bounds", bounds(rect, focus, show, when, inval)))
-def comp(children, actions=None, bg=None, ignore=False):
-    return O(("version", 2), ("actions", actions or []), ("backgroundData", bg or bgd()), ("ignoreMousePresses", ignore), ("disableCoarseDataWheel", False), ("componentsData", children))
-def action(on, handler, handle="Data", extra=""):
-    return O(("version", 1), ("onAction", on), ("handler", handler), ("handleName", handle), ("additionalData", extra))
-def tstyle(size, colour, just="left verticallyCentred", fnt="Nexa", style="Bold", case="Original"):
-    return O(("version", 1), ("font", O(("version", 1), ("name", fnt), ("style", style), ("height", float(size)))), ("colour", colour), ("justification", just), ("case", case))
-def label(kind, size, colour, just="left verticallyCentred", text=None, handle="Data", fnt="Nexa", style="Bold", case="Original"):
-    p = [("version", 1), ("textStyle", tstyle(size, colour, just, fnt, style, case)), ("type", kind), ("handleName", handle)]
-    if kind == "Text": p.append(("text", text))
-    return O(*p)
-def image(img): return O(("version", 2), ("imageType", "Regular"), ("colour", "0"), ("image", img))
-def P(i): return "Parameter %d" % i
-def eng_only(e): return ["IndexedEnabling/%d/6/%s" % (e, P(ENGINE))]
-FOCUS = O(("version", 1), ("backgroundColour", "14ffffff"), ("outlineColour", "ffffffff"), ("backgroundInset", 2.0), ("outlineThickness", 2.0))
-STD = lambda ov: [action("Mouse Down", "Q-Link"), action("Double Click", "Show Overlay", "Data", ov), action("Enter Pressed", "Show Overlay", "Data", ov)]
+        # first page: the 12 modes, and the chosen mode's four controls under their own names
+        items = common + [dict(t="button", img="mode%d_%d_1" % (e, k), off="mode%d_%d_0" % (e, k), step=k, count=12, param=P("Mode"), x=x, y=y, w=212, h=94) for k, (x, y) in enumerate(grid)]
+        controls = [[modes[e][m][1][c] for m in range(12)] for c in range(4)]
+        items += pots(controls + ["Level (dB)"], [P("Control %d" % (c + 1)) for c in range(4)] + [P("Level")], 479, 174)
+        items += [text(20, 378, 200, 28, "Preset", 20, "left"), dict(t="pic", img="slab%d" % e, x=20, y=406, w=348, h=60),
+                  dict(t="menu", param=P("Preset"), x=20, y=406, w=348, h=54, z=23, just="centre", col="#3e2a1e")]
+        items += [dict(t="button", img="flip%d1" % e, off="flip%d0" % e, step=1, count=1, param=P("Flip"), x=20, y=484, w=348, h=60, when=[P("Mode"), m, 12]) for m in range(12) if modes[e][m][2]]
+        items += [text(20, 562, 360, 26, "The top row switches engines on and off.", 17, "left"), text(20, 588, 360, 26, "Use several and they add up, left to right.", 17, "left")]
+        pages.append(dict(name=eng, fn=e, sub=0, items=items, qlinks=[
+            P("Amount"), P("Control 1"), P("Control 2"), P("Level"), P("Mode"), P("Control 3"), P("Control 4"), P("Flip"), P("Preset"), "Input", "Mix", "Output", P("On"), P("In"), None, None]))
 
-def halo(e, width):
-    return O(("version", 1), ("lineWidth", float(width)), ("lineColour", hx(ACC[e])), ("clipColour", hx(ACC2[e])),
-             ("style", "Circular"), ("handleName", "Data"), ("arcMin", -0.75), ("arcMax", 0.75))
+        # second page: the 12 presets, your own files and the whole plugin's levels
+        items = common + [dict(t="button", img="preset%d_%d_1" % (e, k), off="preset%d_%d_0" % (e, k), step=k + 1, count=13, param=P("Preset"), x=x, y=y, w=212, h=94) for k, (x, y) in enumerate(grid)]
+        items += [text(20, 378, 340, 28, "Your library folder", 20, "left"), dict(t="pic", img="slab%d" % e, x=20, y=406, w=348, h=60),
+                  dict(t="drag", param=P("Folder"), x=28, y=408, w=332, h=50, z=21, col="#3e2a1e"),
+                  text(20, 470, 340, 28, "Your library preset", 20, "left"), dict(t="pic", img="slab%d" % e, x=20, y=498, w=348, h=60),
+                  dict(t="drag", param=P("File"), x=28, y=500, w=332, h=50, z=21, col="#3e2a1e"),
+                  text(20, 566, 360, 26, "Drag up or down. Put .patch files on the drive,", 16, "left"), text(20, 590, 360, 26, "in a folder named Glaze Presets.", 16, "left")]
+        items += pots(["Engine in", "Engine level", "Plugin input", "Plugin mix", "Plugin output"], [P("In"), P("Level"), "Input", "Mix", "Output"], 479, 174)
+        pages.append(dict(name="PRESETS", fn=e, sub=1, items=items, qlinks=[
+            P("Amount"), P("In"), P("Level"), P("On"), P("Preset"), "Input", "Mix", "Output", P("Folder"), P("File"), P("Mode"), P("Flip"), P("Control 1"), P("Control 2"), P("Control 3"), P("Control 4")]))
+    return pages, pics
 
-def knob_comp(size, bgimg, w, h, name_kind="Name", name_size=14, value_size=18, halo_w=5, name_handle=None, layout="below"):
-    """RotatingImage knob + six engine-coloured halos + name/value labels."""
-    kx = (w - size) // 2 if layout == "below" else 0
-    ky = 0 if layout == "below" else (h - size) // 2
-    kids = [entry("focus", "Focus", FOCUS, "0 0 %d %d" % (w, h), when="WhenFocussed")]
-    for e in range(6):
-        kids.append(entry("halo%d" % e, "HaloDisplay", halo(e, halo_w), "%d %d %d %d" % (kx + 2, ky + 2, size - 4, size - 4), inval=eng_only(e)))
-    kids.append(entry("knob", "Knob", O(("version", 4), ("knobType", "RotatingImage"), ("foregroundImage", "knob_fg_%d.png" % size),
-                                       ("backgroundImage", bgimg), ("imageScale", 1.0), ("dragOrientation", "Vertical"), ("handleName", "Data")),
-                      "%d %d %d %d" % (kx, ky, size, size)))
-    if layout == "below":
-        nh = name_handle or "Data"
-        kids.append(entry("name", "Label", label(name_kind, name_size, hx(TEXT, 220), "horizontallyCentred verticallyCentred", handle=nh, case="Upper Case"), "0 %d %d %d" % (size + 2, w, name_size + 6)))
-        kids.append(entry("value", "Label", label("Value", value_size, hx(DIM), "horizontallyCentred verticallyCentred", fnt="Titillium Web", style="SemiBold"), "0 %d %d %d" % (size + name_size + 8, w, value_size + 6)))
-    else:
-        kids.append(entry("name", "Label", label("Name", name_size, hx(TEXT, 220), case="Upper Case"), "%d %d %d %d" % (size + 10, h // 2 - name_size - 4, w - size - 12, name_size + 4)))
-        kids.append(entry("value", "Label", label("Value", value_size, hx(DIM), fnt="Titillium Web", style="SemiBold"), "%d %d %d %d" % (size + 10, h // 2 + 1, w - size - 12, value_size + 6)))
-    return comp(kids, STD("knob overlay"))
 
-def browse_comp(w, h):
-    kids = [entry("focus", "Focus", FOCUS, "0 0 %d %d" % (w, h), when="WhenFocussed"),
-            entry("name", "Label", label("Name", 13, hx(DIM), case="Upper Case"), "14 6 %d 18" % (w - 28)),
-            entry("val", "Knob", O(("version", 4), ("knobType", "ValueSlider"), ("textStyle", tstyle(24, hx(TEXT), "left verticallyCentred", "Titillium Web", "SemiBold")),
-                                  ("dragOrientation", "Vertical"), ("handleName", "Data")), "14 26 %d %d" % (w - 28, h - 30))]
-    return comp(kids, STD("knob overlay"))
+def draw(job):
+    job[0](job[1])
 
-def overlay_knob():
-    data = O(("version", 2), ("version", 1), ("actions", [O(("version", 1), ("onAction", "Focus Lost"), ("handler", "Focus Lost"), ("handleName", "Focus Lost"), ("additionalData", ""))]),
-             ("overlayType", "Knob With Header"), ("scaleType", "Linear"), ("polarityType", "Unipolar"), ("showMinusSign", True), ("handleName", "Data"))
-    return comp([entry("overlay", "KnobOverlay", data, "0 0 1280 800", focus="Yes")], ignore=True)
-
-def ref(name, cname, rect, prm):
-    return entry(name, cname, O(("version", 1), ("handleName", "Data")), rect, remap=[("Data", P(prm))], focus="Yes", show="Hide")
-
-def engine_row(y, x0=24, w=150, gap=8):
-    out = []
-    for e in range(6):
-        out.append(entry("eng%d" % e, "Button", O(("version", 2), ("onImage", "eng_on_%d.png" % e), ("offImage", "eng_off_%d.png" % e), ("buttonId", e),
-                                                   ("numButtonsInGroup", 6), ("handleName", P(ENGINE)), ("gestureBehaviour", "Instant")),
-                         "%d %d %d 52" % (x0 + e * (w + gap), y, w), focus="Yes"))
-    return out
-
-def macro_row(kids, y, x0=40, spacing=236):
-    for k in range(4):
-        kids.append(ref("m%d" % k, "macroKnob", "%d %d 180 156" % (x0 + k * spacing, y), M1 + k))
-        # the macro's mode-specific name (read-only parameter) above the value
-        kids.append(entry("mname%d" % k, "Label", label("Value", 15, hx(TEXT, 230), "horizontallyCentred verticallyCentred", handle=P(L1 + k), case="Upper Case"),
-                          "%d %d 180 20" % (x0 + k * spacing, y + 112)))
-
-# ================================================================ pages
-def main_page():
-    kids = [entry("bg", "Image", image("bg_main.png"), "0 0 1280 628")]
-    kids.append(entry("logo", "Image", image("logo.png"), "980 14 290 58"))
-    kids += engine_row(20)
-    for e in range(6):
-        kids.append(entry("glow%d" % e, "Image", image("glow_%d.png" % e), "16 86 388 358", inval=eng_only(e)))
-    kids.append(entry("modename", "Label", label("Value", 22, hx(TEXT), "horizontallyCentred verticallyCentred", handle=P(MODENAME), case="Upper Case"), "40 124 340 30"))
-    kids.append(ref("effect", "bigKnob", "60 156 300 286", EFFECT))
-    # 12-mode grid (radio buttons on the Mode parameter) + per-engine captions
-    for m in range(12):
-        c, r = m % 3, m // 3
-        x, y = 428 + c * 180, 98 + r * 86
-        for e in range(6):
-            kids.append(entry("mb%d_%d" % (e, m), "Button", O(("version", 2), ("onImage", "mode_on_%d.png" % e), ("offImage", "mode_off.png"), ("buttonId", m),
-                                                              ("numButtonsInGroup", 12), ("handleName", P(MODE)), ("gestureBehaviour", "Instant")),
-                              "%d %d 176 76" % (x, y), focus="Yes", inval=eng_only(e)))
-            kids.append(entry("ml%d_%d" % (e, m), "Label", label("Text", 17, hx(TEXT), "horizontallyCentred verticallyCentred", text=MODES[e][m], handle="Invalid", case="Upper Case"),
-                              "%d %d 176 70" % (x, y), inval=eng_only(e)))
-    macro_row(kids, 462)
-    # right column: input / output / mix, flip, preset
-    for i, prm in enumerate([INPUT, OUTPUT, MIX]):
-        kids.append(ref("io%d" % i, "smallKnob", "%d 100 84 120" % (994 + i * 90), prm))
-    kids.append(entry("flip", "Button", O(("version", 2), ("onImage", "flip_on.png"), ("offImage", "flip_off.png"), ("buttonId", 1), ("numButtonsInGroup", 1),
-                                           ("handleName", P(FLIP)), ("gestureBehaviour", "Instant")), "1066 234 120 44", focus="Yes"))
-    kids.append(entry("ptitle", "Label", label("Text", 13, hx(DIM), text="PRESET", handle="Invalid"), "1000 310 240 18"))
-    kids.append(entry("loaded", "Label", label("Value", 17, hx(TEXT), handle=P(LOADED), fnt="Titillium Web", style="SemiBold"), "1000 330 256 40"))
-    kids.append(ref("folder", "browseSmall", "992 380 266 110", FOLDER))
-    kids.append(ref("preset", "browseSmall", "992 498 266 110", PRESET))
-    return comp(kids, bg=bgd(hx(BG)))
-
-def browse_page():
-    kids = [entry("bg", "Image", image("bg_browse.png"), "0 0 1280 628")]
-    kids.append(entry("logo", "Image", image("logo.png"), "980 14 290 58"))
-    kids.append(entry("t", "Label", label("Text", 14, hx(DIM), text="PRESET BANK", handle="Invalid"), "24 2 300 18"))
-    for e in range(6):
-        kids.append(entry("bank%d" % e, "Button", O(("version", 2), ("onImage", "eng_on_%d.png" % e), ("offImage", "eng_off_%d.png" % e), ("buttonId", e),
-                                                   ("numButtonsInGroup", 6), ("handleName", P(BANK)), ("gestureBehaviour", "Instant")),
-                         "%d 20 150 52" % (24 + e * 158), focus="Yes"))
-    kids.append(ref("folder", "browseBig", "30 100 608 150", FOLDER))
-    kids.append(ref("preset", "browseBig", "30 270 608 160", PRESET))
-    kids.append(entry("lt", "Label", label("Text", 13, hx(DIM), text="LOADED  (preset  [original mode])", handle="Invalid"), "680 100 560 20"))
-    kids.append(entry("loaded", "Label", label("Value", 24, hx(TEXT), handle=P(LOADED), fnt="Titillium Web", style="SemiBold"), "680 124 570 40"))
-    kids.append(entry("mt", "Label", label("Text", 13, hx(DIM), text="GLAZE MODE", handle="Invalid"), "680 180 560 20"))
-    kids.append(entry("mn", "Label", label("Value", 30, hx(TEXT), handle=P(MODENAME), case="Upper Case"), "680 202 570 44"))
-    for e in range(6):
-        kids.append(entry("en%d" % e, "Label", label("Text", 22, hx(ACC[e]), text=ENGINES[e] + "  ENGINE", handle="Invalid"), "680 250 570 30", inval=eng_only(e)))
-        kids.append(entry("tg%d" % e, "Label", label("Text", 14, hx(DIM), text=TAGLINE[e].upper(), handle="Invalid"), "680 282 570 22", inval=eng_only(e)))
-    kids.append(entry("help", "Label", label("Text", 14, hx(DIM), text="Turn or drag Folder / Preset to audition. Copy your FIN-* folders to <drive>/UJAM.", handle="Invalid", fnt="Titillium Web", style="Regular"),
-                      "680 392 580 40"))
-    macro_row(kids, 462)
-    kids.append(ref("effect", "smallKnob", "1000 470 84 120", EFFECT))
-    kids.append(entry("flip", "Button", O(("version", 2), ("onImage", "flip_on.png"), ("offImage", "flip_off.png"), ("buttonId", 1), ("numButtonsInGroup", 1),
-                                           ("handleName", P(FLIP)), ("gestureBehaviour", "Instant")), "1110 510 120 44", focus="Yes"))
-    return comp(kids, bg=bgd(hx(BG)))
-
-def qmap(cols):
-    q = {}
-    for c in range(4):
-        for r in range(4): q[13 + c - 4 * r] = cols[c][r]
-    return O(*[("Q-Link %d" % n, q[n]) for n in range(1, 17)])
 
 def main():
-    save(background("main").convert("RGB"), "bg_main.png")
-    save(background("browse").convert("RGB"), "bg_browse.png")
-    for e in range(6):
-        save(glow_panel(e), "glow_%d.png" % e)
-        save(pill(e, True, label=ENGINES[e]), "eng_on_%d.png" % e)
-        save(pill(e, False, label=ENGINES[e]), "eng_off_%d.png" % e)
-        save(mode_btn(e, True), "mode_on_%d.png" % e)
-    save(mode_btn(0, False), "mode_off.png")
-    for sz in (240, 110, 64):
-        save(knob_bg(sz), "knob_bg_%d.png" % sz); save(knob_fg(sz), "knob_fg_%d.png" % sz)
-    save(flip_btn(True), "flip_on.png"); save(flip_btn(False), "flip_off.png")
-    save(logo(), "logo.png")
+    params = json.load(open(sys.argv[1]))["params"]
+    modes, presets = read_source()
+    for p in params:
+        e = NAMES.index(p["name"].split()[0]) if p["name"].split()[0] in NAMES else -1
+        if e >= 0 and p["name"].endswith(" Mode"):
+            p["choices"] = [m[0] for m in modes[e]]
+        if e >= 0 and p["name"].endswith(" Preset"):
+            p["choices"] = ["Own settings"] + [m[0] for m in presets[e]]
+        p["choices"] = p.get("choices") or ["-"]
+    shutil.rmtree(OUT, ignore_errors=True)
+    os.makedirs(OUT)
+    pages, pics = layout(modes, presets)
+    with ProcessPoolExecutor() as pool:
+        list(pool.map(draw, pics, chunksize=4))
+    skin = kit.Skin(params)
+    skin.lists |= {"%s Mode" % n for n in NAMES}
+    tabs = [skin.tab(p) for p in pages]
+    info = lambda: kit.O(("version", 1), ("type", "CompleteDescription"))
+    tui = kit.O(("pageData", kit.O(("version", 1), ("componentDefinitions", kit.O(("version", 2), ("importFiles", []),
+                ("localComponentDefinitions", [kit.O(("key", k), ("value", v)) for k, v in skin.defs.items()]))),
+                ("replacementStrings", [kit.O(("key", skin.p(n)), ("value", skin.choices[n])) for n in sorted(skin.lists, key=skin.index.get)]), ("info", info()), ("tabs", tabs))))
+    program = ["Effect", "Macro 1", "Macro 2", "Output", "Mode", "Macro 3", "Macro 4", "Mix", "Engine", "Flip", "Input"]
+    q = kit.O(("version", 4), ("info", info()), ("Screen Mode Q-Links", kit.O(("version", 4), ("map", [
+        kit.O(("Tab", p["fn"] + 1), ("SubTab", p["sub"] + 1), ("Bank Direction", "RowTopDown"), ("Q-Links", kit.knobs(skin.index, p["qlinks"]))) for p in pages]))),
+        ("Program Mode Q-Links", kit.knobs(skin.index, program)))
+    for name, data in (("TUI", tui), ("Q-Links", q)):
+        open(os.path.join(OUT, name + ".json"), "w").write(kit.dump_pairs(data) + "\n")
+    size = sum(math.prod(Image.open(os.path.join(OUT, f)).size) * 4 for f in os.listdir(OUT) if f.endswith(".png"))
+    print("%d pages, %d pictures, %.0f MB once decoded" % (len(pages), len(pics), size / 1e6))
 
-    defs = [
-        ("knob overlay", overlay_knob()),
-        ("bigKnob", knob_comp(240, "knob_bg_240.png", 300, 290, name_size=16, value_size=24, halo_w=9)),
-        ("macroKnob", knob_comp(110, "knob_bg_110.png", 180, 156, name_kind="Text", name_size=1, value_size=18, halo_w=6, name_handle="Invalid")),
-        ("smallKnob", knob_comp(64, "knob_bg_64.png", 84, 120, name_size=12, value_size=14, halo_w=4)),
-        ("browseSmall", browse_comp(266, 110)),
-        ("browseBig", browse_comp(608, 150)),
-    ]
-    # the macro knob shows its mode-specific name from a separate label, so drop its own (empty) name label
-    mk = defs[2][1]
-    mk.pairs[-1] = ("componentsData", [c for c in dict(mk.pairs)["componentsData"] if dict(dict(c.pairs)["componentData"].pairs)["name"] != "name"])
-    # move the macro value label below the name
-    for c in dict(mk.pairs)["componentsData"]:
-        cd = dict(dict(c.pairs)["componentData"].pairs)
-        if cd["name"] == "value":
-            for i, (k, v) in enumerate(c.pairs):
-                if k == "bounds": c.pairs[i] = ("bounds", bounds("0 130 180 24"))
-
-    tabs = [O(("version", 1), ("tabName", "GLAZE"), ("fnKeyIndex", 0), ("fnKeySubIndex", 0), ("componentDefinition", main_page()),
-              ("qlinkBoundsData", ["12 82 396 366", "32 454 904 172", "988 92 274 190", "988 374 274 240"])),
-            O(("version", 1), ("tabName", "PRESETS"), ("fnKeyIndex", 1), ("fnKeySubIndex", 0), ("componentDefinition", browse_page()),
-              ("qlinkBoundsData", ["22 94 622 342", "32 454 904 172", "992 462 246 136", "672 94 590 342"]))]
-    repl = [O(("key", P(ENGINE)), ("value", ENGINES)), O(("key", P(BANK)), ("value", ENGINES)), O(("key", P(FLIP)), ("value", ["Off", "On"]))]
-    tui = O(("pageData", O(("version", 1),
-        ("componentDefinitions", O(("version", 2), ("importFiles", []), ("localComponentDefinitions", [O(("key", k), ("value", v)) for k, v in defs]))),
-        ("replacementStrings", repl), ("info", O(("version", 1), ("type", "CompleteDescription"))), ("tabs", tabs))))
-    open(os.path.join(OUT, "TUI.json"), "w").write(dumps(tui) + "\n")
-
-    maps = [O(("Tab", 1), ("SubTab", 1), ("Bank Direction", "Column"),
-              ("Q-Links", qmap([[EFFECT, MODE, ENGINE, FLIP], [M1, M2, M3, M4], [INPUT, OUTPUT, MIX, -1], [BANK, FOLDER, PRESET, -1]]))),
-            O(("Tab", 2), ("SubTab", 1), ("Bank Direction", "Column"),
-              ("Q-Links", qmap([[BANK, FOLDER, PRESET, EFFECT], [M1, M2, M3, M4], [INPUT, OUTPUT, MIX, FLIP], [ENGINE, MODE, -1, -1]])))]
-    prog = [EFFECT, MODE, ENGINE, FLIP, M1, M2, M3, M4, INPUT, OUTPUT, MIX, BANK, FOLDER, PRESET, -1, -1]
-    ql = O(("version", 4), ("info", O(("version", 1), ("type", "CompleteDescription"))),
-           ("Screen Mode Q-Links", O(("version", 4), ("map", maps))),
-           ("Program Mode Q-Links", O(*[("Q-Link %d" % (n + 1), prog[n]) for n in range(16)])))
-    open(os.path.join(OUT, "Q-Links.json"), "w").write(dumps(ql) + "\n")
-    print("skin written to", os.path.normpath(OUT))
 
 if __name__ == "__main__":
     main()
