@@ -12,6 +12,7 @@
 // Where the presets are looked for (first existing folder wins; each may contain FIN-NEO,
 // FIN-RETRO, FIN-DYNAMO, FIN-FLUXX, FIN-BOOST, FIN-MICRO, each with a "Presets" folder):
 //   <plugin folder>/Content/UJAM
+//   <drive>/Glaze Presets
 //   <drive>/UJAM
 //   <drive>/VST Sound Banks/UJAM
 //   <drive>/Finisher Presets
@@ -259,6 +260,7 @@ private:
         {
             std::string drive = pf;
             for (int i = 0; i < 2; ++i) { size_t k = drive.find_last_of('/'); if (k == std::string::npos || k == 0) break; drive = drive.substr(0, k); }
+            c.push_back(drive + "/Glaze Presets");
             c.push_back(drive + "/UJAM");
             c.push_back(drive + "/VST Sound Banks/UJAM");
             c.push_back(drive + "/Finisher Presets");

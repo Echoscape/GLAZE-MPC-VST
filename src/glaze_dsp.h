@@ -39,6 +39,7 @@ enum Target {
     T_VSIZE, T_VDEC, T_VMIX, T_VDAMP, T_SHIM,
     T_WIDTH, T_COMP, T_AIR, T_LOW, T_TILT,
     T_RING, T_RFREQ, T_FORM, T_FVOW, T_RISER,
+    T_GSM, T_SRATE, T_NGATE, T_FMOVE, T_BMONO,      // gate smoothing, sequence rate, noise gate, vowel that moves around its setting, mono lows
     kNumTargets };
 
 // neutral values (what "off" means for each target)
@@ -48,7 +49,7 @@ inline void neutralTargets(float* t)
     t[T_CUT] = 1.0f; t[T_PITCH] = 0.5f; t[T_WIDTH] = 0.5f; t[T_LOW] = 0.5f; t[T_TILT] = 0.5f;
     t[T_VSIZE] = 0.5f; t[T_VDEC] = 0.5f; t[T_VDAMP] = 0.4f; t[T_DTIME] = 0.5f; t[T_DTONE] = 0.6f;
     t[T_MRATE] = 0.3f; t[T_FRATE] = 0.4f; t[T_GRATE] = 0.6f; t[T_RFREQ] = 0.4f; t[T_FVOW] = 0.0f;
-    t[T_WET] = 1.0f;
+    t[T_WET] = 1.0f; t[T_SRATE] = 0.5f;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -137,7 +138,7 @@ public:
         pre_.prepare((int)(fs_ * 0.1f) + 8);
         shimL_ = shimR_ = 0;
     }
-    void reset() { for (auto& l : line_) l.reset(); for (int i = 0; i < 4; ++i) { apL_[i].reset(); apR_[i].reset(); } for (float& v : lp_) v = 0; pre_.reset(); }
+    void reset() { for (auto& l : line_) l.reset(); for (int i = 0; i < 4; ++i) { apL_[i].reset(); apR_[i].reset(); } for (float& v : lp_) v = 0; pre_.reset(); shimL_ = shimR_ = 0; }
     void set(float size, float decay, float damp)
     {
         size_ = 0.35f + 1.9f * size;
@@ -229,11 +230,11 @@ public:
             flt_[c].reset(); form1_[c].reset(); form2_[c].reset(); lowS_[c].reset(); tiltL_[c].reset(); tiltH_[c].reset();
             airHp_[c].reset(); ageLp_[c].reset(); dlyLp_[c].reset(); dlyHp_[c].reset(); noiseHp_[c].reset();
             for (auto& a : ap_[c]) a = 0;
-            held_[c] = 0; dlyFb_[c] = 0; env_[c] = 0;
+            held_[c] = 0; dlyFb_[c] = 0; env_[c] = 0; fbPh_[c] = 0;
         }
         verb_.reset(); shimPs_.reset();
         rmsIn_ = rmsOut_ = 0; ag_ = agTarget_ = 1;
-        compEnv_ = 0; holdCnt_ = 0; gateSm_ = 1; readOff_ = 0; tsSpeed_ = 1; tsPos_ = 0; sliceActive_ = false;
+        compEnv_ = 0; gateEnv_ = 0; gateOpen_ = 1; sideLow_ = sideLow2_ = 0; holdCnt_ = 0; gateSm_ = 1; readOff_ = 0; tsSpeed_ = 1; tsPos_ = 0; sliceActive_ = false;
         for (float& v : cur_) v = 0; first_ = true;
     }
 
@@ -286,6 +287,12 @@ public:
         const float compThr = 1.0f - 0.9f * t[T_COMP];
         const float width = t[T_WIDTH] * 2.0f;
         const float wet = t[T_WET];
+        const float gateCoeff = 0.02f * std::pow(0.05f, t[T_GSM]);
+        // sequence rate: five speeds, the middle one is the usual one
+        const int sr = std::max(0, std::min(4, (int)std::lround(targets[T_SRATE] * 4.0f)));
+        static const float kStepsPerBeat[5] = { 1.0f, 2.0f, 4.0f, 6.0f, 8.0f }, kPerBeat[5] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
+        const float stepsPerBeat = kStepsPerBeat[sr], perBeat = kPerBeat[sr];
+        const float gateThr = t[T_NGATE] * t[T_NGATE] * 0.35f, monoCoeff = 1.0f - std::exp(-kTwoPi * 220.0f / fs_);
         static const float vowF1[5] = { 800, 400, 270, 450, 325 }, vowF2[5] = { 1150, 1900, 2300, 800, 700 };
 
         double ppq = ppqStart;
@@ -294,9 +301,17 @@ public:
             const float dryL = in[0][i], dryR = in[1][i];
             float x[2] = { dryL, dryR };
             const double beat = ppq;
-            const float step16f = (float)(beat * 4.0);
+            const float step16f = (float)(beat * stepsPerBeat);
             const int step16 = ((int)std::floor(step16f)) & 15;
             const float stepVal = steps[step16];
+
+            if (gateThr > 0.0f)
+            {
+                const float lv = std::max(std::fabs(dryL), std::fabs(dryR));
+                gateEnv_ += (lv - gateEnv_) * (lv > gateEnv_ ? 0.05f : 0.0008f);
+                gateOpen_ += ((gateEnv_ > gateThr ? 1.0f : 0.0f) - gateOpen_) * 0.004f;
+                x[0] *= gateOpen_; x[1] *= gateOpen_;
+            }
 
             // ---- buffer FX: record, then maybe play back a repeated/reversed/slowed slice
             for (int c = 0; c < 2; ++c) buf_[c].push(x[c]);
@@ -335,7 +350,7 @@ public:
                 }
                 if (t[T_SCR] > 0.001f)
                 {
-                    const float ph = (float)(beat * 2.0 - std::floor(beat * 2.0));
+                    const float ph = (float)(beat * 2.0 * perBeat - std::floor(beat * 2.0 * perBeat));
                     rd += t[T_SCR] * 0.12f * spb * fs_ * (0.5f - 0.5f * std::cos(kTwoPi * ph));
                 }
                 if (rd > 1.0f) for (int c = 0; c < 2; ++c) x[c] = buf_[c].read(rd);
@@ -402,7 +417,7 @@ public:
             // ---- formant
             if (t[T_FORM] > 0.001f)
             {
-                float vp = t[T_PSEQ] > 0.001f ? stepVal : t[T_FVOW];
+                float vp = t[T_FMOVE] > 0.5f ? t[T_FVOW] + (stepVal - 0.5f) * t[T_PSEQ] : t[T_PSEQ] > 0.001f ? stepVal : t[T_FVOW];
                 vp = clamp01(vp) * 3.999f;
                 const int vi = (int)vp; const float vf = vp - (float)vi;
                 const float f1 = lerp(vowF1[vi], vowF1[vi + 1], vf), f2 = lerp(vowF2[vi], vowF2[vi + 1], vf);
@@ -488,13 +503,13 @@ public:
                 const float gph = (float)(gs - std::floor(gs));
                 const bool on = (pat >> (15 - gi)) & 1;
                 const float target = on ? (gph < 0.85f ? 1.0f : 0.25f) : 0.0f;
-                gateSm_ += (target - gateSm_) * 0.02f;
+                gateSm_ += (target - gateSm_) * gateCoeff;
                 const float gg = 1.0f - t[T_GATE] * (1.0f - gateSm_);
                 x[0] *= gg; x[1] *= gg;
             }
             if (t[T_DUCK] > 0.001f)
             {
-                const float ph = (float)(beat - std::floor(beat));
+                const float ph = (float)(beat * perBeat - std::floor(beat * perBeat));
                 const float env = 1.0f - t[T_DUCK] * std::exp(-ph * 6.0f) * (ph < 0.02f ? ph / 0.02f : 1.0f);
                 x[0] *= env; x[1] *= env;
             }
@@ -544,6 +559,12 @@ public:
                 // safety: soft limit far above full scale, catches any runaway
                 x[0] = 2.0f * fastTanh(x[0] * 0.5f); x[1] = 2.0f * fastTanh(x[1] * 0.5f);
             }
+            if (t[T_BMONO] > 0.001f)
+            {
+                const float s = (x[0] - x[1]) * 0.5f;
+                sideLow_ += (s - sideLow_) * monoCoeff; sideLow2_ += (sideLow_ - sideLow2_) * monoCoeff;
+                x[0] -= sideLow2_ * t[T_BMONO]; x[1] += sideLow2_ * t[T_BMONO];
+            }
             // ---- width
             if (std::fabs(width - 1.0f) > 0.01f)
             {
@@ -568,6 +589,7 @@ private:
     float rmsIn_ = 0, rmsOut_ = 0, ag_ = 1, agTarget_ = 1;
     float compEnv_ = 0, gateSm_ = 1, readOff_ = 0, tsSpeed_ = 1, tsPos_ = 0;
     float ringPh_ = 0, modPh_ = 0, wowPh_ = 0, flPh_ = 0;
+    float gateEnv_ = 0, gateOpen_ = 1, sideLow_ = 0, sideLow2_ = 0;
     int holdCnt_ = 0, lastSlice_ = -1;
     bool sliceActive_ = false, sliceRev_ = false; float sliceLen_ = 0, slicePos_ = 0;
     Rng noiseRng_;

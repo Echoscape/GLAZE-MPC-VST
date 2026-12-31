@@ -1,46 +1,42 @@
 # Glaze
 
-**One-knob finishing effects (6 engines × 12 modes, 4 macros) for Akai MPC standalone. It loads UJAM Finisher presets.**
+**Six effect engines in one plugin for Akai MPC standalone: NEO, RETRO, DYNAMO, FLUXX, BOOST and MICRO.**
 
-![Glaze](images/main-neo.png)
+![Glaze](images/neo.png)
 
 ## Download
 
-### Glaze 1.0.0: one zip per platform
-
 | File | For |
 |---|---|
-| [Glaze-1.0.0-MPC-Gen1.zip](releases/Glaze-1.0.0-MPC-Gen1.zip) | MPC standalone, 32-bit models (Live, Live II, One, X, Key 61, Force) |
-| [Glaze-1.0.0-MPC-Gen2.zip](releases/Glaze-1.0.0-MPC-Gen2.zip) | MPC standalone, 64-bit models (Live 3, One gen2 and newer) |
-| [Glaze-1.0.0-Windows-VST3.zip](releases/Glaze-1.0.0-Windows-VST3.zip) | Windows 64-bit DAWs, VST3 |
-| [Glaze-1.0.0-Windows-CLAP.zip](releases/Glaze-1.0.0-Windows-CLAP.zip) | Windows 64-bit DAWs, CLAP |
+| [Glaze-2.0.0-MPC-Gen1-arm32.zip](releases/Glaze-2.0.0-MPC-Gen1-arm32.zip) | MPC standalone, 32-bit models (Live, Live II, One, X, Key 61, Force) |
+| [Glaze-2.0.0-MPC-Gen2-arm64.zip](releases/Glaze-2.0.0-MPC-Gen2-arm64.zip) | MPC standalone, 64-bit models (Live III, XL) |
+| [Glaze-1.0.0-Windows-VST3.zip](releases/Glaze-1.0.0-Windows-VST3.zip), [CLAP](releases/Glaze-1.0.0-Windows-CLAP.zip) | Windows 64-bit DAWs. Still version 1.0, with the old single-engine pages |
 
-Each zip has an INSTALL.txt. Not sure which MPC zip you need? Install from the ECHOSCAPE Plugin Store, which works on every model.
-The Windows versions open the plugin's own MPC touch-screen skin in their window (75% to 200% size): drag knobs (Shift for fine moves), double-click to reset, right-click a stepped control for its list of values.
+Each zip has an INSTALL.txt.
 
-## Screenshots
+## New in 2.0
 
-**RETRO engine**
+- Every engine is an effect of its own, with its own page, on/off switch, mode, settings and presets. Use one, or several together.
+- 72 built-in presets, 12 for each engine.
+- Every mode has its name and what it does on its tile. In 1.0 those boxes were blank on the MPC.
+- About 20 controls that did little or nothing now change the sound.
+- Projects made with 1.0 open with the same sound.
 
-![RETRO engine](images/main-retro.png)
+## Pages
 
-**DYNAMO engine**
+| Key | First page | Second page |
+|---|---|---|
+| F1 to F6 | One engine: Amount, 12 modes, the mode's four controls, Level, Flip | The engine's 12 presets, your own preset files, input, mix and output |
 
-![DYNAMO engine](images/main-dynamo.png)
+The switches along the top turn the six engines on and off from any page. The sound runs through them from left to right.
+**Flip** shows in the modes that have a direction, and turns a rise into a fall.
 
-**BOOST engine**
-
-![BOOST engine](images/main-boost.png)
-
-**Preset browser**
-
-![Preset browser](images/browse.png)
-
-## Details
-
-One-knob finishing effects for MPC standalone, in the spirit of UJAM's Finisher series, all in one
-plugin: **6 engines × 12 modes**, one big **Effect** knob, **4 macro knobs**, and a browser that
-loads your **UJAM Finisher `.patch` presets** (NEO, RETRO, DYNAMO, FLUXX, BOOST; MICRO ships no presets).
+![NEO presets](images/neo-presets.png)
+![RETRO](images/retro.png)
+![DYNAMO](images/dynamo.png)
+![FLUXX](images/fluxx.png)
+![BOOST](images/boost.png)
+![MICRO](images/micro.png)
 
 ## Engines
 
@@ -53,22 +49,20 @@ loads your **UJAM Finisher `.patch` presets** (NEO, RETRO, DYNAMO, FLUXX, BOOST;
 | **BOOST** | transitions: the big knob *is* the sweep | Riser Verb, Filter Rise, Pitch Rise, Noise Rise, Delay Build, Spin Up, Downsweep, Impact Bomb, Tape Stop Down, Washout, Gate Rush, Crush Down |
 | **MICRO** | subtle finishing | Air, Body, Glue, Wide, Warm, Room, Slap, Shine, Thump, Mono Bass, Tilt, Grit |
 
-Every mode is transparent with Effect at 0 and grows as you turn it up. The four macros change per
-mode (their names show under the knobs). **Flip** reverses the direction of sweeps (risers become
-falls, filters close instead of open). Level is matched automatically, so modes stay near your input level.
-Rhythmic modes follow the MPC tempo and song position.
+Every mode leaves the sound alone with Amount at 0 and grows as you turn it up. Rhythmic modes follow the MPC's tempo and
+song position.
 
 ## Loading UJAM presets
 
 Copy the Finisher folders (`FIN-NEO`, `FIN-RETRO`, `FIN-DYNAMO`, `FIN-FLUXX`, `FIN-BOOST`, each with its
 `Presets` folder) to **one** of these places on your MPC drive:
 
-1. `<drive>/UJAM/`  (simplest)
+1. `<drive>/Glaze Presets/`  (simplest) or `<drive>/UJAM/`
 2. `<drive>/VST Sound Banks/UJAM/`  (same layout as your computer)
 3. `<plugin folder>/Content/UJAM/`
 
-Only the `.patch` files are needed (not the engine files). Then, on the **PRESETS** tab, pick a Bank and
-turn Folder / Preset. Each preset sets Engine, Mode, Effect, the 4 macros, Input, Output and Flip.
+Only the `.patch` files are needed (not the engine files). Then, on an engine's **PRESETS** page,
+drag **Your library folder** and **Your library preset** up or down. Each preset sets Engine, Mode, Effect, the 4 macros, Input, Output and Flip.
 
 **How the presets are translated:** a preset stores its settings plus the *name* of a mode that lives
 inside UJAM's encrypted engine. Glaze doesn't have (and doesn't touch) those engines. It reads the
@@ -77,31 +71,16 @@ settings and matches the mode name, plus the preset's folder, to the closest Gla
 Presets come out with the same intent, but they won't sound identical to the originals. The
 loaded preset shows its original mode name in brackets.
 
-## Pages
-
-| Tab | Contents | Q-Links (columns, top to bottom) |
-|---|---|---|
-| **GLAZE** | engine selector, big Effect knob, 12-mode grid, 4 macros, Input / Output / Mix, Flip, preset browser | Effect, Mode, Engine, Flip · Macro 1–4 · Input, Output, Mix · Bank, Folder, Preset |
-| **PRESETS** | bank buttons, big Folder / Preset browser, loaded preset + mode, macros, Effect, Flip | Bank, Folder, Preset, Effect · Macro 1–4 · Input, Output, Mix, Flip · Engine, Mode |
-
-**MPC Sample Knob FX:** knobs = Effect, Macro 1, Macro 2; SHIFT + knobs = Mode, Engine, Macro 3.
+**MPC Sample Knob FX:** knobs = Amount, Ctrl 1, Ctrl 2; SHIFT + knobs = Mode, Engine, Ctrl 3. They steer one engine at a time.
 
 ## Parameters
 
-Output, Engine, Mode, Effect, Macro 1–4, Input, Mix, Flip, Bank, Folder, Preset, plus six read-only
-display parameters (loaded preset, mode name, macro names) that are not automatable.
+The first 20 are those of version 1.0. They steer the engine chosen by **Engine**, so old automation still works. After them
+come 13 for each engine: On, Mode, Amount, Control 1 to 4, Flip, In, Level, Preset, Folder and File.
 
 ## CPU
 
-About 0.5–1 % of a desktop core. Expect a few percent to ~10 % of one MPC core depending on the
-mode (reverb + pitch modes cost most).
-
-## Caveats
-
-- Mode and macro names on screen use read-only parameters the plugin updates. If a name ever looks
-  stale on hardware, touching any knob refreshes it.
-- HaloDisplay rings and the 12-button mode grid use widgets the SDK marks "less tested" on hardware.
-- Preset translation is approximate by design (see above).
+Each engine you turn on adds to the load. Reverb and pitch modes cost most. An engine that is off costs next to nothing.
 
 ## Support ECHOSCAPE
 
